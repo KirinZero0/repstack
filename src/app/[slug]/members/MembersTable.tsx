@@ -14,6 +14,9 @@ export interface MemberRow {
   status: string;
   membershipExpiry: string | null;
   activated: boolean;
+  /** Successful check-ins, all time. */
+  visits: number;
+  lastVisit: string | null;
 }
 
 const digitsOf = (s: string) => s.replace(/\D/g, "");
@@ -64,7 +67,7 @@ export default function MembersTable({ slug, isOwner, rows, timezone }: { slug: 
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-neutral-800">
-        <table className="w-full min-w-[820px] text-left text-sm">
+        <table className="w-full min-w-[900px] text-left text-sm">
           <thead className="bg-neutral-900 text-neutral-400">
             <tr>
               <th className="px-4 py-3">Name</th>
@@ -73,6 +76,7 @@ export default function MembersTable({ slug, isOwner, rows, timezone }: { slug: 
               <th className="px-4 py-3">Plan</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3">Expiry</th>
+              <th className="px-4 py-3">Visits</th>
               <th className="px-4 py-3">Activated</th>
               <th className="px-4 py-3"></th>
               {isOwner && <th className="px-4 py-3"></th>}
@@ -92,6 +96,14 @@ export default function MembersTable({ slug, isOwner, rows, timezone }: { slug: 
                 <td className="whitespace-nowrap px-4 py-3"><StatusPill status={m.status} /></td>
                 <td className="px-4 py-3 text-neutral-400">
                   {m.membershipExpiry ? new Date(m.membershipExpiry).toLocaleDateString("id-ID", { timeZone: timezone }) : "—"}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3" data-testid="visits">
+                  <span className="font-medium">{m.visits.toLocaleString("id-ID")}</span>
+                  {m.lastVisit && (
+                    <span className="block text-xs text-neutral-500">
+                      last {new Date(m.lastVisit).toLocaleDateString("id-ID", { timeZone: timezone })}
+                    </span>
+                  )}
                 </td>
                 <td className="px-4 py-3">{m.activated ? "Yes" : "Pending"}</td>
                 <td className="px-4 py-3">
@@ -118,7 +130,7 @@ export default function MembersTable({ slug, isOwner, rows, timezone }: { slug: 
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-4 py-8 text-center text-neutral-500">
+                <td colSpan={10} className="px-4 py-8 text-center text-neutral-500">
                   {rows.length === 0 ? "No members yet." : `No members match "${query.trim()}".`}
                 </td>
               </tr>

@@ -19,7 +19,7 @@ export default async function MembersPage({ params }: { params: { slug: string }
     throw err;
   }
 
-  const [members, plans, saasPlan, seats, pendingCount, guestPending] = await Promise.all([
+  const [members, plans, saasPlan, seats, pendingCount, guestPending, visitGroups] = await Promise.all([
     db.member.findMany({
       where: { gymId: gym.id, anonymizedAt: null },
       include: { plan: true },
@@ -30,7 +30,10 @@ export default async function MembersPage({ params }: { params: { slug: string }
     countMemberSeats(db, gym.id),
     db.memberSignup.count({ where: { gymId: gym.id, status: "PENDING_REVIEW" } }),
     db.guestPass.count({ where: { gymId: gym.id, status: "PENDING_REVIEW" } }),
+    // Visits = successful check-ins, all time (the same count as the member's own page); refused scans don't count.
+    db.checkIn.groupBy({ by: ["memberId"], where: { gymId: gym.id, result: "SUCCESS" }, _count: { _all: true }, _max: { checkedInAt: true } }),
   ]);
+  const visitsOf = new Map(visitGroups.map((g) => [g.memberId, { count: g._count._all, last: g._max.checkedInAt }]));
 
   const rows = members.map((m) => ({
     id: m.id,
@@ -41,6 +44,8 @@ export default async function MembersPage({ params }: { params: { slug: string }
     status: m.status,
     membershipExpiry: m.membershipExpiry?.toISOString() ?? null,
     activated: Boolean(m.passwordHash),
+    visits: visitsOf.get(m.id)?.count ?? 0,
+    lastVisit: visitsOf.get(m.id)?.last?.toISOString() ?? null,
   }));
 
   return (

@@ -296,3 +296,32 @@ test("the public terms and privacy pages are served", async ({ request, baseURL 
   expect(privacy.status()).toBe(200);
   expect(await privacy.text()).toContain("Privacy Policy");
 });
+
+test("the members list shows each member's visit count and last visit; refused scans don't count", async ({ page, baseURL }) => {
+  const f = await makeGym();
+  const regular = await makeMember(f, { name: "Regular Rina" });
+  const never = await makeMember(f, { name: "Never Came" });
+  const other = await makeGym();
+  const outsider = await makeMember(other, { name: "Other Gym" });
+  const at = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY);
+  await prisma.checkIn.createMany({
+    data: [
+      { gymId: f.gym.id, memberId: regular.id, result: "SUCCESS", checkedInAt: at(3) },
+      { gymId: f.gym.id, memberId: regular.id, result: "SUCCESS", checkedInAt: at(2) },
+      { gymId: f.gym.id, memberId: regular.id, result: "DUPLICATE", checkedInAt: at(2) },
+      { gymId: f.gym.id, memberId: regular.id, result: "SUCCESS", checkedInAt: at(1) },
+      { gymId: f.gym.id, memberId: never.id, result: "EXPIRED", checkedInAt: at(1) },
+      { gymId: other.gym.id, memberId: outsider.id, result: "SUCCESS", checkedInAt: at(1) },
+    ],
+  });
+
+  await login(page.request, baseURL!, f.slug, f.staff);
+  await page.goto(`${baseURL}/${f.slug}/members`);
+  await expect(page.getByRole("columnheader", { name: "Visits" })).toBeVisible();
+  const rina = page.getByRole("row").filter({ hasText: "Regular Rina" }).getByTestId("visits");
+  await expect(rina).toContainText("3");
+  await expect(rina).toContainText(`last ${at(1).toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" })}`);
+  const nobody = page.getByRole("row").filter({ hasText: "Never Came" }).getByTestId("visits");
+  await expect(nobody).toHaveText("0");
+  await expect(page.getByText("Other Gym")).toHaveCount(0);
+});
