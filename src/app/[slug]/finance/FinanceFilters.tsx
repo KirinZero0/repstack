@@ -1,24 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import type { FinancePeriod } from "@/lib/financeFilters";
-import type { DateRange, FinanceItems } from "@/lib/financeExport";
+import type { FinanceItems, FinancePeriod, FinanceSource } from "@/lib/financeFilters";
+import type { DateRange } from "@/lib/financeExport";
 
 type Option = { id: string; name: string; isActive: boolean };
+const sourceTitles: Record<FinanceSource, string> = { plan: "Membership plans", class: "Classes", dayPass: "Day passes", field: "Fields" };
 const input = "min-h-10 rounded-md border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white";
 
-export default function FinanceFilters({ href, period, range, items, plans, classes, error }: {
+export default function FinanceFilters({ href, period, range, items, sources, error }: {
   href: string;
   period: FinancePeriod;
   range: DateRange;
   items: FinanceItems;
-  plans: Option[];
-  classes: Option[];
+  sources: { source: FinanceSource; options: Option[] }[];
   error?: string;
 }) {
   const [timeframe, setTimeframe] = useState(period);
-  const [selected, setSelected] = useState<string[]>([...items.planIds, ...items.classIds]);
-  const groups = [{ title: "Membership plans", name: "plan", options: plans }, { title: "Classes", name: "class", options: classes }];
+  const [selected, setSelected] = useState(() => sources.flatMap(({ source, options }) =>
+    options.filter((item) => items[source].includes(item.id)).map((item) => `${source}:${item.id}`),
+  ));
 
   function toggle(id: string) {
     setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
@@ -37,7 +38,7 @@ export default function FinanceFilters({ href, period, range, items, plans, clas
           </select>
         </label>
         <div className="grid min-w-44 flex-1 gap-1 text-xs text-neutral-400 sm:flex-none">
-          <span id="finance-items-label">Plans and classes</span>
+          <span id="finance-items-label">Income sources</span>
           <details className="relative" onKeyDown={(event) => {
             if (event.key === "Escape" && event.currentTarget.open) {
               event.currentTarget.open = false;
@@ -48,15 +49,18 @@ export default function FinanceFilters({ href, period, range, items, plans, clas
               <span id="finance-items-value">{selected.length ? `${selected.length} selected` : "All income sources"}</span>
             </summary>
             <div className="absolute left-0 top-full z-20 mt-1 grid max-h-72 w-max min-w-full max-w-[min(17rem,calc(100vw-4rem))] gap-3 overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-950 p-3 shadow-lg">
-              {groups.map(({ title, name, options }) => (
-                <fieldset key={name}>
-                  <legend className="mb-1 font-medium text-neutral-400">{title}</legend>
-                  {options.map(({ id, name: label, isActive }) => (
-                    <label key={id} className="flex cursor-pointer items-center gap-2 py-2 text-sm text-white">
-                      <input type="checkbox" name={name} value={id} checked={selected.includes(id)} onChange={() => toggle(id)} />
-                      <span>{label}{!isActive && <span className="text-neutral-400"> (inactive)</span>}</span>
-                    </label>
-                  ))}
+              {sources.map(({ source, options }) => (
+                <fieldset key={source}>
+                  <legend className="mb-1 font-medium text-neutral-400">{sourceTitles[source]}</legend>
+                  {options.map(({ id, name, isActive }) => {
+                    const key = `${source}:${id}`;
+                    return (
+                      <label key={key} className="flex cursor-pointer items-center gap-2 py-2 text-sm text-white">
+                        <input type="checkbox" name={source} value={id} checked={selected.includes(key)} onChange={() => toggle(key)} />
+                        <span>{name}{!isActive && <span className="text-neutral-400"> (inactive)</span>}</span>
+                      </label>
+                    );
+                  })}
                   {options.length === 0 && <p className="py-1">None available</p>}
                 </fieldset>
               ))}

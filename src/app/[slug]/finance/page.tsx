@@ -8,7 +8,7 @@ import FinanceExportCard from "./FinanceExportCard";
 import RefundsCard from "./RefundsCard";
 import { dayKeyInTimezone } from "@/lib/date";
 import { REFUND_CATEGORY_LABEL, REFUND_METHOD_LABEL } from "@/lib/refunds";
-import { financeDatePresets, financeDateSchema, financeItemsSchema, financePeriods } from "@/lib/financeFilters";
+import { emptyFinanceItems, financeDatePresets, financeDateSchema, financePeriods, financeSources, readFinanceItems } from "@/lib/financeFilters";
 import FinanceFilters from "./FinanceFilters";
 import FilteredFinance from "./FilteredFinance";
 
@@ -39,21 +39,27 @@ export default async function FinancePage({ params, searchParams }: { params: { 
   const presets = financeDatePresets(thisMonth.to);
   const requested = values(searchParams.period)[0];
   const period = financePeriods.find((value) => value === requested) ?? "month";
-  const selection = financeItemsSchema.safeParse({ planIds: values(searchParams.plan), classIds: values(searchParams.class) });
-  const items = selection.success ? selection.data : { planIds: [], classIds: [] };
+  const selection = readFinanceItems((source) => values(searchParams[source]));
+  const items = selection.success ? selection.data : emptyFinanceItems;
   const from = financeDateSchema.safeParse(searchParams.from);
   const to = financeDateSchema.safeParse(searchParams.to);
   const customRange = from.success && to.success && from.data <= to.data ? { from: from.data, to: to.data } : null;
   const range = period === "custom" ? customRange ?? presets.month : presets[period];
-  const [plans, classes] = await Promise.all([
+  const [plans, classes, dayPassPlans, fields] = await Promise.all([
     db.membershipPlan.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
     db.gymClass.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
+    db.dayPassPlan.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
+    db.field.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
   ]);
-  const selectedPlans = plans.filter((plan) => items.planIds.includes(plan.id));
-  const selectedClasses = classes.filter((gymClass) => items.classIds.includes(gymClass.id));
+  const options = { plan: plans, class: classes, dayPass: dayPassPlans, field: fields };
+  const sources = financeSources.map((source) => ({ source, options: options[source] }));
+  const labels = financeSources.flatMap((source) => options[source].filter((item) => items[source].includes(item.id)).map((item) => item.name));
   let error: string | undefined;
-  if (!selection.success || selectedPlans.length !== new Set(items.planIds).size || selectedClasses.length !== new Set(items.classIds).size) {
-    error = "Choose plans and classes from this gym.";
+  if (!selection.success || sources.some(({ source, options }) => {
+    const available = new Set(options.map((item) => item.id));
+    return items[source].some((id) => !available.has(id));
+  })) {
+    error = "Choose income sources from this gym.";
   } else if (period === "custom" && !customRange) {
     error = "Enter a valid date range. The start date must come first.";
   }
@@ -73,13 +79,11 @@ export default async function FinancePage({ params, searchParams }: { params: { 
           <GymNav slug={params.slug} role={session.role} current="finance" features={gym.features} />
         </div>
 
-        <FinanceFilters href={`/${gym.slug}/finance`} period={period} range={range}
-          items={{ planIds: selectedPlans.map((plan) => plan.id), classIds: selectedClasses.map((gymClass) => gymClass.id) }}
-          plans={plans} classes={classes} error={error} />
+        <FinanceFilters href={`/${gym.slug}/finance`} period={period} range={range} items={items} sources={sources} error={error} />
 
         {f === null ? (
           <FilteredFinance db={db} gymId={gym.id} slug={gym.slug} timezone={gym.timezone} range={range} items={items}
-            labels={[...selectedPlans, ...selectedClasses].map((option) => option.name)} />
+            labels={labels} />
         ) : <>
         <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard

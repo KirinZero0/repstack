@@ -1,7 +1,8 @@
 import { BarChart, Card, StatCard, StatusPill, rp } from "@/components/charts";
 import DownloadButton from "@/components/DownloadButton";
 import { dayKeyInTimezone } from "@/lib/date";
-import { loadTransactions, monthsIn, rangeBounds, type DateRange, type FinanceItems } from "@/lib/financeExport";
+import { loadTransactions, monthsIn, rangeBounds, type DateRange } from "@/lib/financeExport";
+import { financeSources, hasFinanceItems, type FinanceItems } from "@/lib/financeFilters";
 import type { TenantDb } from "@/lib/prisma";
 import { monthKey, monthLabel } from "@/lib/stats";
 
@@ -51,7 +52,7 @@ export default async function FilteredFinance({ db, gymId, slug, timezone, range
   items: FinanceItems;
   labels: string[];
 }) {
-  const selected = items.planIds.length > 0 || items.classIds.length > 0;
+  const selected = hasFinanceItems(items);
   const { start, end } = rangeBounds(range, timezone);
   end.setUTCMilliseconds(999);
   const [rows, refunds] = await Promise.all([
@@ -64,16 +65,16 @@ export default async function FilteredFinance({ db, gymId, slug, timezone, range
   const received = paid.reduce((sum, row) => sum + row.amount, 0);
   const trend = paymentTrend(paid, range, timezone);
   const query = new URLSearchParams({ from: range.from, to: range.to });
-  for (const plan of items.planIds) query.append("plan", plan);
-  for (const gymClass of items.classIds) query.append("class", gymClass);
+  for (const source of financeSources) for (const id of items[source]) query.append(source, id);
   const exportBase = `/api/${slug}/finance/export?${query}`;
   const recent = rows.slice(-25).reverse();
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-neutral-400">{dateLabel(range.from)} – {dateLabel(range.to)} · {selected ? labels.join(", ") || "Selected plans and classes" : "All income sources"}</p>
+      <p className="text-sm text-neutral-400">{dateLabel(range.from)} – {dateLabel(range.to)} · {selected ? labels.join(", ") : "All income sources"}</p>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard label={selected ? "Payments received" : "Net revenue"} value={rp(selected ? received : received - refunded)} />
+        <StatCard label={selected ? "Payments received" : "Net revenue"} value={rp(selected ? received : received - refunded)}
+          sub={selected && paid.some((row) => row.amount < 0) ? "After linked field refunds" : undefined} />
         <StatCard label="Paid transactions" value={String(paid.filter((row) => row.amount > 0).length)} />
         <StatCard label="Awaiting payment" value={rp(pending.reduce((sum, row) => sum + row.amount, 0))} sub={`${pending.length} in this timeframe`} />
         <StatCard label={selected ? "Unlinked refunds" : "Recorded refunds"} value={rp(refunded)} sub={selected ? "Gym-wide, shown separately" : undefined} />

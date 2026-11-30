@@ -240,6 +240,56 @@ test("the dashboard's revenue this month is the same figure as Finance: day pass
   expect(dashboard).toContain("Rp 130.000");
 });
 
+test("Finance filters day passes and fields together in the page and both Excel reports", async ({ page, baseURL }) => {
+  const f = await makeGym();
+  const now = new Date();
+  const day = dayKeyInTimezone(now, TZ);
+  const [dayPass, otherPass, court, otherCourt] = await Promise.all([
+    prisma.dayPassPlan.create({ data: { gymId: f.gym.id, name: "Single visit", price: 30000 } }),
+    prisma.dayPassPlan.create({ data: { gymId: f.gym.id, name: "Weekend pass", price: 50000 } }),
+    prisma.field.create({ data: { gymId: f.gym.id, name: "Court A", pricePerHour: 120000 } }),
+    prisma.field.create({ data: { gymId: f.gym.id, name: "Court B", pricePerHour: 180000 } }),
+  ]);
+
+  await prisma.guestPass.createMany({ data: [dayPass, otherPass].map((plan) => ({
+    gymId: f.gym.id, dayPassPlanId: plan.id, fullName: `Guest ${plan.name}`,
+    phoneWhatsapp: "v1:x", phoneWhatsappLookup: plan.id, status: "APPROVED", reviewedAt: now, amount: plan.price,
+  })) });
+  for (const field of [court, otherCourt]) {
+    const booking = await prisma.fieldBooking.create({ data: {
+      gymId: f.gym.id, fieldId: field.id, startsAt: now, endsAt: new Date(now.getTime() + 3600000),
+      fullName: `Guest ${field.name}`, phoneWhatsapp: "v1:x", phoneWhatsappLookup: field.id, status: "APPROVED", amount: field.pricePerHour,
+    } });
+    await prisma.fieldBookingPayment.createMany({ data: [
+      { gymId: f.gym.id, bookingId: booking.id, amount: field.pricePerHour, kind: "PAYMENT", createdAt: now },
+      { gymId: f.gym.id, bookingId: booking.id, amount: -20000, kind: "REFUND", createdAt: now },
+    ] });
+  }
+  await prisma.refund.create({ data: { gymId: f.gym.id, amount: 5000, recipientName: "Walk-in", reason: "Goodwill", category: "DAY_PASS", method: "CASH", refundedAt: now } });
+
+  await login(page.request, baseURL!, f.slug, f.owner);
+  await page.goto(`${baseURL}/${f.slug}/finance`);
+  await page.getByText("All income sources", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "Single visit", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Court A", exact: true }).check();
+  await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page.getByRole("heading", { name: "Matching transactions" })).toBeVisible();
+  await expect(page.getByText("Rp 130.000", { exact: true })).toBeVisible();
+  const transactions = page.getByRole("table");
+  await expect(transactions.getByRole("row")).toHaveCount(4);
+  await expect(transactions).toContainText("Single visit");
+  await expect(transactions).toContainText("Court A");
+  await expect(transactions).not.toContainText(/Weekend pass|Court B/);
+
+  const query = `&from=${day}&to=${day}&dayPass=${dayPass.id}&field=${court.id}`;
+  const { rows } = await fetchSheet(page.request, baseURL!, f.slug, `?report=transactions${query}`);
+  expect(rows.slice(1).map((row) => [row[1], row[4]])).toEqual(expect.arrayContaining([["Day pass", "30000"], ["Field", "120000"], ["Field", "-20000"]]));
+  expect(rows).toHaveLength(4);
+  const monthly = await fetchSheet(page.request, baseURL!, f.slug, `?report=monthly${query}`);
+  expect(monthly.rows[1].slice(1, 7)).toEqual(["0", "0", "30000", "100000", "0", "130000"]);
+});
+
 test("the Finance page offers the exports to the owner with this month pre-filled", async ({ page, baseURL }) => {
   const f = await makeGym();
   await staffLoginUI(page, baseURL!, f.slug, f.owner.email, f.owner.password);

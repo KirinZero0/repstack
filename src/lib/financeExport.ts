@@ -5,16 +5,12 @@ import { monthKey, monthLabel } from "./stats";
 import type { SheetCell, SheetColumn } from "./xlsx";
 import { REFUND_CATEGORY_LABEL, REFUND_METHOD_LABEL } from "./refunds";
 import { PAYMENT_METHOD_LABEL, type PaymentMethod } from "./paymentMethod";
+import { emptyFinanceItems, hasFinanceItems, type FinanceItems } from "./financeFilters";
 
 export interface DateRange {
   /** YYYY-MM-DD, inclusive, in the gym's timezone. */
   from: string;
   to: string;
-}
-
-export interface FinanceItems {
-  planIds: string[];
-  classIds: string[];
 }
 
 /** First day of the current month to today, in the gym's timezone: what an owner most often wants to hand to their bookkeeper. */
@@ -87,13 +83,15 @@ interface Txn {
  * paid ones, the created date for the rest (an unpaid invoice "happened" when it was issued).
  * `onlyPaid` drops everything that isn't money in the bank.
  */
-export async function loadTransactions(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean, items?: FinanceItems): Promise<Txn[]> {
+export async function loadTransactions(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean, items = emptyFinanceItems): Promise<Txn[]> {
   const { start, end } = rangeBounds(range, timezone);
   end.setUTCMilliseconds(999);
   const dates = { gte: start, lte: end };
-  const selected = !!(items?.planIds.length || items?.classIds.length);
-  const classIds = items?.classIds ?? [];
-  const planIds = items?.planIds ?? [];
+  const selected = hasFinanceItems(items);
+  const guestSources = [
+    ...(items.class.length ? [{ session: { classId: { in: items.class } } }] : []),
+    ...(items.dayPass.length ? [{ sessionId: null, dayPassPlanId: { in: items.dayPass } }] : []),
+  ];
   const inRange = onlyPaid
     ? { status: "PAID" as const, paidAt: dates }
     : {
@@ -104,12 +102,12 @@ export async function loadTransactions(db: TenantDb, gymId: string, range: DateR
       };
 
   const [memberships, classes, dayPasses, fieldBookings, refunds] = await Promise.all([
-    (!selected || planIds.length > 0) ? db.payment.findMany({
-      where: { gymId, ...inRange, ...(selected ? { planId: { in: planIds } } : {}) },
+    (!selected || items.plan.length > 0) ? db.payment.findMany({
+      where: { gymId, ...inRange, ...(selected ? { planId: { in: items.plan } } : {}) },
       include: { member: { select: { fullName: true } }, plan: { select: { name: true } }, recordedBy: { select: { name: true } } },
     }) : [],
-    (!selected || classIds.length > 0) ? db.classPayment.findMany({
-      where: { gymId, ...inRange, ...(selected ? { registration: { session: { classId: { in: classIds } } } } : {}) },
+    (!selected || items.class.length > 0) ? db.classPayment.findMany({
+      where: { gymId, ...inRange, ...(selected ? { registration: { session: { classId: { in: items.class } } } } : {}) },
       include: {
         registration: { include: { member: { select: { fullName: true } }, session: { include: { class: { select: { name: true } } } } } },
         recordedBy: { select: { name: true } },
@@ -117,16 +115,19 @@ export async function loadTransactions(db: TenantDb, gymId: string, range: DateR
     }) : [],
     // Guest tickets (day passes, paid class spots) count once staff approve them, i.e. confirm the
     // payment; there are no unpaid or failed ones to list.
-    (!selected || classIds.length > 0) ? db.guestPass.findMany({
-      where: { gymId, status: { in: ["APPROVED", "ATTENDED"] }, amount: { gt: 0 }, reviewedAt: dates, ...(selected ? { session: { classId: { in: classIds } } } : {}) },
+    (!selected || guestSources.length > 0) ? db.guestPass.findMany({
+      where: { gymId, status: { in: ["APPROVED", "ATTENDED"] }, amount: { gt: 0 }, reviewedAt: dates, ...(selected ? { OR: guestSources } : {}) },
       include: { dayPassPlan: { select: { name: true } }, session: { include: { class: { select: { name: true } } } }, reviewedBy: { select: { name: true } } },
     }) : [],
     // Field money is each payment entry (approval, extra collected later, refunds as negatives) on a booking that is
     // still held, on its own date. Staff blocks and cancelled bookings aren't revenue.
-    selected ? [] : db.fieldBookingPayment.findMany({
-      where: { gymId, createdAt: dates, booking: { status: { in: ["APPROVED", "ATTENDED", "NO_SHOW"] }, isBlock: false } },
+    (!selected || items.field.length > 0) ? db.fieldBookingPayment.findMany({
+      where: {
+        gymId, createdAt: dates,
+        booking: { status: { in: ["APPROVED", "ATTENDED", "NO_SHOW"] }, isBlock: false, ...(selected ? { fieldId: { in: items.field } } : {}) },
+      },
       include: { booking: { include: { field: { select: { name: true } } } }, recordedBy: { select: { name: true } } },
-    }),
+    }) : [],
     // Refunds the owner recorded: money out, on the day it went back. A voided one is only listed when asking for everything.
     selected ? [] : db.refund.findMany({ where: { gymId, refundedAt: dates, ...(onlyPaid ? { voidedAt: null } : {}) }, include: { recordedBy: { select: { name: true } } } }),
   ]);

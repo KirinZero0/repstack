@@ -4,7 +4,7 @@ import { financeExportQuerySchema } from "@/lib/validation/tenant";
 import { buildXlsx, xlsxHeaders, type SheetSpec, type TotalRow } from "@/lib/xlsx";
 import { MONTHLY_COLUMNS, TRANSACTION_COLUMNS, TX, defaultMonthlyRange, defaultTransactionsRange, monthlyReport, transactionsReport } from "@/lib/financeExport";
 import { exportDay, exportStamp } from "@/lib/exportLabels";
-import { financeDateSchema, financeItemsSchema } from "@/lib/financeFilters";
+import { financeDateSchema, hasFinanceItems, readFinanceItems } from "@/lib/financeFilters";
 
 export const dynamic = "force-dynamic";
 
@@ -40,10 +40,11 @@ export async function GET(req: NextRequest, { params }: { params: { slug: string
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Check the dates" }, { status: 400 });
   }
   const q = parsed.data;
-  const selection = financeItemsSchema.safeParse({ planIds: req.nextUrl.searchParams.getAll("plan"), classIds: req.nextUrl.searchParams.getAll("class") });
-  if (!selection.success) return NextResponse.json({ error: "Check the selected plans and classes" }, { status: 400 });
+  const selection = readFinanceItems((source) => req.nextUrl.searchParams.getAll(source));
+  if (!selection.success) return NextResponse.json({ error: "Check the selected income sources" }, { status: 400 });
   const items = selection.data;
-  const selected = items.planIds.length > 0 || items.classIds.length > 0;
+  const selected = hasFinanceItems(items);
+  const selectionNote = "Selected income sources. Refunds without a linked payment are excluded.";
   const fallback = q.report === "monthly" ? defaultMonthlyRange(gym.timezone) : defaultTransactionsRange(gym.timezone);
   const range = { from: q.from ?? fallback.from, to: q.to ?? fallback.to };
   if (!financeDateSchema.safeParse(range.from).success || !financeDateSchema.safeParse(range.to).success) {
@@ -60,7 +61,7 @@ export async function GET(req: NextRequest, { params }: { params: { slug: string
     spec = {
       name: "Monthly summary",
       title: `${gym.name}: monthly finance summary`,
-      info: [period, selected ? "Selected plans and classes. Refunds without a linked payment are excluded." : "Paid money only; refunds are subtracted in Total revenue. Voided counts entries that were cancelled.", exportStamp(gym.timezone)],
+      info: [period, selected ? selectionNote : "Paid money only; refunds are subtracted in Total revenue. Voided counts entries that were cancelled.", exportStamp(gym.timezone)],
       columns: MONTHLY_COLUMNS,
       rows,
       totals: [{ label: "Total", strong: true, cells: Object.fromEntries(MONTHLY_COLUMNS.slice(1).map((_, i) => [i + 1, { sum: true }])) }],
@@ -83,7 +84,7 @@ export async function GET(req: NextRequest, { params }: { params: { slug: string
       info: [
         period,
         q.status === "paid" ? "Paid payments and refunds only." : "Everything, including unpaid, failed and voided entries. Only paid and refunded lines count in the total.",
-        ...(selected ? ["Selected plans and classes. Refunds without a linked payment are excluded."] : []),
+        ...(selected ? [selectionNote] : []),
         exportStamp(gym.timezone),
       ],
       columns: TRANSACTION_COLUMNS,
