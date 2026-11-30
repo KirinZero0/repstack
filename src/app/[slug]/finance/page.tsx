@@ -8,10 +8,16 @@ import FinanceExportCard from "./FinanceExportCard";
 import RefundsCard from "./RefundsCard";
 import { dayKeyInTimezone } from "@/lib/date";
 import { REFUND_CATEGORY_LABEL, REFUND_METHOD_LABEL } from "@/lib/refunds";
+import { financeDatePresets, financeDateSchema, financeItemsSchema, financePeriods } from "@/lib/financeFilters";
+import FinanceFilters from "./FinanceFilters";
+import FilteredFinance from "./FilteredFinance";
 
 export const dynamic = "force-dynamic";
 
-export default async function FinancePage({ params }: { params: { slug: string } }) {
+type Query = Record<string, string | string[] | undefined>;
+const values = (value: Query[string]) => Array.isArray(value) ? value : value ? [value] : [];
+
+export default async function FinancePage({ params, searchParams }: { params: { slug: string }; searchParams: Query }) {
   let session, gym, db;
   try {
     ({ session, gym, db } = await requireTenantSession(params.slug));
@@ -28,12 +34,33 @@ export default async function FinancePage({ params }: { params: { slug: string }
     );
   }
 
-  const f = await getGymFinance(db, gym.id, gym.timezone);
   const thisMonth = defaultTransactionsRange(gym.timezone);
   const lastYear = defaultMonthlyRange(gym.timezone);
+  const presets = financeDatePresets(thisMonth.to);
+  const requested = values(searchParams.period)[0];
+  const period = financePeriods.find((value) => value === requested) ?? "month";
+  const selection = financeItemsSchema.safeParse({ planIds: values(searchParams.plan), classIds: values(searchParams.class) });
+  const items = selection.success ? selection.data : { planIds: [], classIds: [] };
+  const from = financeDateSchema.safeParse(searchParams.from);
+  const to = financeDateSchema.safeParse(searchParams.to);
+  const customRange = from.success && to.success && from.data <= to.data ? { from: from.data, to: to.data } : null;
+  const range = period === "custom" ? customRange ?? presets.month : presets[period];
+  const [plans, classes] = await Promise.all([
+    db.membershipPlan.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
+    db.gymClass.findMany({ where: { gymId: gym.id }, select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" } }),
+  ]);
+  const selectedPlans = plans.filter((plan) => items.planIds.includes(plan.id));
+  const selectedClasses = classes.filter((gymClass) => items.classIds.includes(gymClass.id));
+  let error: string | undefined;
+  if (!selection.success || selectedPlans.length !== new Set(items.planIds).size || selectedClasses.length !== new Set(items.classIds).size) {
+    error = "Choose plans and classes from this gym.";
+  } else if (period === "custom" && !customRange) {
+    error = "Enter a valid date range. The start date must come first.";
+  }
+  const active = requested !== undefined && !error;
+  const f = active ? null : await getGymFinance(db, gym.id, gym.timezone);
   const short = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
-  const change =
-    f.changePct === null ? "no prior month" : `${f.changePct >= 0 ? "+" : ""}${f.changePct.toFixed(0)}% vs last month`;
+  const change = f?.changePct == null ? "no prior month" : `${f.changePct >= 0 ? "+" : ""}${f.changePct.toFixed(0)}% vs last month`;
 
   return (
     <main className="min-h-screen bg-neutral-950 px-6 py-10 text-white">
@@ -46,6 +73,14 @@ export default async function FinancePage({ params }: { params: { slug: string }
           <GymNav slug={params.slug} role={session.role} current="finance" features={gym.features} />
         </div>
 
+        <FinanceFilters href={`/${gym.slug}/finance`} period={period} range={range}
+          items={{ planIds: selectedPlans.map((plan) => plan.id), classIds: selectedClasses.map((gymClass) => gymClass.id) }}
+          plans={plans} classes={classes} error={error} />
+
+        {f === null ? (
+          <FilteredFinance db={db} gymId={gym.id} slug={gym.slug} timezone={gym.timezone} range={range} items={items}
+            labels={[...selectedPlans, ...selectedClasses].map((option) => option.name)} />
+        ) : <>
         <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
             label="Revenue this month"
@@ -143,6 +178,7 @@ export default async function FinancePage({ params }: { params: { slug: string }
             </tbody>
           </table>
         </Card>
+        </>}
       </div>
     </main>
   );

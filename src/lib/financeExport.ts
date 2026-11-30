@@ -12,6 +12,11 @@ export interface DateRange {
   to: string;
 }
 
+export interface FinanceItems {
+  planIds: string[];
+  classIds: string[];
+}
+
 /** First day of the current month to today, in the gym's timezone: what an owner most often wants to hand to their bookkeeper. */
 export function defaultTransactionsRange(timezone: string, now = new Date()): DateRange {
   const today = dayKeyInTimezone(now, timezone);
@@ -82,43 +87,48 @@ interface Txn {
  * paid ones, the created date for the rest (an unpaid invoice "happened" when it was issued).
  * `onlyPaid` drops everything that isn't money in the bank.
  */
-async function loadTransactions(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean): Promise<Txn[]> {
+export async function loadTransactions(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean, items?: FinanceItems): Promise<Txn[]> {
   const { start, end } = rangeBounds(range, timezone);
+  end.setUTCMilliseconds(999);
+  const dates = { gte: start, lte: end };
+  const selected = !!(items?.planIds.length || items?.classIds.length);
+  const classIds = items?.classIds ?? [];
+  const planIds = items?.planIds ?? [];
   const inRange = onlyPaid
-    ? { status: "PAID" as const, paidAt: { gte: start, lte: end } }
+    ? { status: "PAID" as const, paidAt: dates }
     : {
         OR: [
-          { status: "PAID" as const, paidAt: { gte: start, lte: end } },
-          { status: { not: "PAID" as const }, createdAt: { gte: start, lte: end } },
+          { status: "PAID" as const, paidAt: dates },
+          { status: { not: "PAID" as const }, createdAt: dates },
         ],
       };
 
   const [memberships, classes, dayPasses, fieldBookings, refunds] = await Promise.all([
-    db.payment.findMany({
-      where: { gymId, ...inRange },
+    (!selected || planIds.length > 0) ? db.payment.findMany({
+      where: { gymId, ...inRange, ...(selected ? { planId: { in: planIds } } : {}) },
       include: { member: { select: { fullName: true } }, plan: { select: { name: true } }, recordedBy: { select: { name: true } } },
-    }),
-    db.classPayment.findMany({
-      where: { gymId, ...inRange },
+    }) : [],
+    (!selected || classIds.length > 0) ? db.classPayment.findMany({
+      where: { gymId, ...inRange, ...(selected ? { registration: { session: { classId: { in: classIds } } } } : {}) },
       include: {
         registration: { include: { member: { select: { fullName: true } }, session: { include: { class: { select: { name: true } } } } } },
         recordedBy: { select: { name: true } },
       },
-    }),
+    }) : [],
     // Guest tickets (day passes, paid class spots) count once staff approve them, i.e. confirm the
     // payment; there are no unpaid or failed ones to list.
-    db.guestPass.findMany({
-      where: { gymId, status: { in: ["APPROVED", "ATTENDED"] }, amount: { gt: 0 }, reviewedAt: { gte: start, lte: end } },
+    (!selected || classIds.length > 0) ? db.guestPass.findMany({
+      where: { gymId, status: { in: ["APPROVED", "ATTENDED"] }, amount: { gt: 0 }, reviewedAt: dates, ...(selected ? { session: { classId: { in: classIds } } } : {}) },
       include: { dayPassPlan: { select: { name: true } }, session: { include: { class: { select: { name: true } } } }, reviewedBy: { select: { name: true } } },
-    }),
+    }) : [],
     // Field money is each payment entry (approval, extra collected later, refunds as negatives) on a booking that is
     // still held, on its own date. Staff blocks and cancelled bookings aren't revenue.
-    db.fieldBookingPayment.findMany({
-      where: { gymId, createdAt: { gte: start, lte: end }, booking: { status: { in: ["APPROVED", "ATTENDED", "NO_SHOW"] }, isBlock: false } },
+    selected ? [] : db.fieldBookingPayment.findMany({
+      where: { gymId, createdAt: dates, booking: { status: { in: ["APPROVED", "ATTENDED", "NO_SHOW"] }, isBlock: false } },
       include: { booking: { include: { field: { select: { name: true } } } }, recordedBy: { select: { name: true } } },
     }),
     // Refunds the owner recorded: money out, on the day it went back. A voided one is only listed when asking for everything.
-    db.refund.findMany({ where: { gymId, refundedAt: { gte: start, lte: end }, ...(onlyPaid ? { voidedAt: null } : {}) }, include: { recordedBy: { select: { name: true } } } }),
+    selected ? [] : db.refund.findMany({ where: { gymId, refundedAt: dates, ...(onlyPaid ? { voidedAt: null } : {}) }, include: { recordedBy: { select: { name: true } } } }),
   ]);
 
   const rows: Txn[] = [
@@ -199,8 +209,8 @@ async function loadTransactions(db: TenantDb, gymId: string, range: DateRange, t
 }
 
 /** One row per payment or refund, oldest first, in TRANSACTION_COLUMNS order. */
-export async function transactionsReport(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean): Promise<SheetCell[][]> {
-  const rows = await loadTransactions(db, gymId, range, timezone, onlyPaid);
+export async function transactionsReport(db: TenantDb, gymId: string, range: DateRange, timezone: string, onlyPaid: boolean, items?: FinanceItems): Promise<SheetCell[][]> {
+  const rows = await loadTransactions(db, gymId, range, timezone, onlyPaid, items);
   return rows.map((r) => [
     dayKeyInTimezone(r.when, timezone),
     r.type,
@@ -232,7 +242,7 @@ export const MONTHLY_COLUMNS: SheetColumn[] = [
 ];
 
 /** Month keys (YYYY-MM) from the month of `from` to the month of `to`, inclusive. */
-function monthsIn(range: DateRange): string[] {
+export function monthsIn(range: DateRange): string[] {
   const [fy, fm] = range.from.split("-").map(Number);
   const [ty, tm] = range.to.split("-").map(Number);
   const keys: string[] = [];
@@ -251,8 +261,8 @@ function monthsIn(range: DateRange): string[] {
  * One row per month: what came in, split by membership vs class and by how it was paid. Paid money only, plus a count
  * of voided entries. Refunds the owner recorded are their own (negative) column, and Total revenue is net of them.
  */
-export async function monthlyReport(db: TenantDb, gymId: string, range: DateRange, timezone: string): Promise<SheetCell[][]> {
-  const rows = await loadTransactions(db, gymId, range, timezone, false);
+export async function monthlyReport(db: TenantDb, gymId: string, range: DateRange, timezone: string, items?: FinanceItems): Promise<SheetCell[][]> {
+  const rows = await loadTransactions(db, gymId, range, timezone, false, items);
   type Bucket = { membership: number; classes: number; dayPasses: number; fields: number; refunds: number; count: number; cash: number; online: number; voided: number };
   const buckets = new Map<string, Bucket>(monthsIn(range).map((k) => [k, { membership: 0, classes: 0, dayPasses: 0, fields: 0, refunds: 0, count: 0, cash: 0, online: 0, voided: 0 }]));
   for (const r of rows) {
